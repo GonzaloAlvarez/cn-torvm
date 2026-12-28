@@ -222,7 +222,9 @@ shipped() {
   { printf 'server: {http_listen_port: 9080, grpc_listen_port: 0}\npositions: {filename: /tmp/p.yaml}\nclients: [{url: "http://192.0.2.9:3100/loki/api/v1/push"}]\nscrape_configs:\n  - job_name: test\n    pipeline_stages:\n      - static_labels: {app: %s, stack: cn-torvm}\n' "$app"
     awk '/^    pipeline_stages:/ {on=1; next} /^    relabel_configs:/ {on=0} on' ../promtail/promtail.yml
   } > out/promtail-test.yml
-  printf '%s\n' "$@" | docker run --rm -i -v "$PWD/out/promtail-test.yml:/c.yml:ro" "$image" -config.file=/c.yml -config.expand-env=true -stdin -dry-run 2>&1 | grep -c "{app=\"$app\"" || true
+  # (stdin stays open two seconds after the last line: promtail stops at
+  # end-of-input and may not have printed the last entries yet)
+  { printf '%s\n' "$@"; sleep 2; } | docker run --rm -i -v "$PWD/out/promtail-test.yml:/c.yml:ro" "$image" -config.file=/c.yml -config.expand-env=true -stdin -dry-run 2>&1 | grep -c "{app=\"$app\"" || true
 }
 logs() {
   local rc=0 n
