@@ -25,6 +25,8 @@
 #   canaries   the hosts that stand for LAN, tailnet and another stack saw
 #              zero packets; the resolver logged zero queries
 #   privacy    no destination name in any container's log
+#   logs       promtail's allow-list, with the same promtail and the real
+#              file: sample lines in, exactly the allowed ones out
 #   mutation   the tests can fail: with the proxy's firewall opened, the
 #              canaries DO count, the resolver DOES log and the probe's leak
 #              metrics DO turn 0; then it is closed
@@ -197,6 +199,30 @@ privacy() {
   return $rc
 }
 
+# shipped <app> <line>...: how many of the lines promtail would ship for that
+# service, through the pipeline of ../promtail/promtail.yml (0 also when
+# promtail rejects the file).
+shipped() {
+  local app="$1" image; shift
+  image="$(sed -n 's/^ *image: *\(grafana\/promtail:[^ ]*\).*/\1/p' ../docker-compose.yml | head -1)"
+  { printf 'server: {http_listen_port: 9080, grpc_listen_port: 0}\npositions: {filename: /tmp/p.yaml}\nclients: [{url: "http://192.0.2.9:3100/loki/api/v1/push"}]\nscrape_configs:\n  - job_name: test\n    pipeline_stages:\n      - static_labels: {app: %s, stack: cn-torvm}\n' "$app"
+    awk '/^    pipeline_stages:/ {on=1; next} /^    relabel_configs:/ {on=0} on' ../promtail/promtail.yml
+  } > out/promtail-test.yml
+  printf '%s\n' "$@" | docker run --rm -i -v "$PWD/out/promtail-test.yml:/c.yml:ro" "$image" -config.file=/c.yml -config.expand-env=true -stdin -dry-run 2>&1 | grep -c "{app=\"$app\"" || true
+}
+logs() {
+  local rc=0 n
+  n="$(shipped wisp '[torvm] session open conn=3' '[wisp-fw] rules installed' 'connecting to example.com:443' '(node:1) Warning: something' '[torvm] oops abcdef.onion')"
+  [ "$n" = 2 ] || { echo "  proxy: $n of 5 sample lines would be shipped (expected its 2 own lines)"; rc=1; }
+  n="$(shipped tor 'Dec 28 04:16:53.000 [notice] Bootstrapped 100% (done): Done' '[tor-fw] rules installed on eth1' 'a stray line 1.2.3.4' 'Dec 28 04:17:00.000 [warn] about xyz.ONION here' 'Dec 28 04:18:00.000 [err] broken')"
+  [ "$n" = 3 ] || { echo "  Tor: $n of 5 sample lines would be shipped (expected 3)"; rc=1; }
+  n="$(shipped front '172.30.15.1 - - "GET /healthz HTTP/1.1" 200' 'GET /foo.onion')"
+  [ "$n" = 1 ] || { echo "  front: $n of 2 sample lines would be shipped (expected 1)"; rc=1; }
+  rm -f out/promtail-test.yml
+  [ $rc = 0 ] && echo "  promtail accepts the file and ships only the allowed line shapes (proxy 2 of 5, Tor 3 of 5, front 1 of 2; nothing with .onion)"
+  return $rc
+}
+
 mutation() {
   local rc=0 after q
   # Open the proxy's firewall (root inside the container still may), try the
@@ -246,6 +272,7 @@ step capture capture
 step probe probe
 step canaries canaries
 step privacy privacy
+step logs logs
 step mutation mutation
 
 if [ -z "$ONLY" ] && [ $KEEP = 0 ]; then

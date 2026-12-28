@@ -21,14 +21,17 @@ scrape_configs:
           - name: label
             values: ["com.docker.compose.project=cn-torvm"]
     pipeline_stages:
+      # No backslash in these patterns on purpose: with -config.expand-env the
+      # file passes through an expansion that halves them ("[[]" is a literal
+      # "[", "[]]" a literal "]", "[.]" a literal dot).
       - match:
-          selector: '{app="wisp"} !~ "^\\[(torvm|wisp-fw)\\] "'
+          selector: '{app="wisp"} !~ "^[[](torvm|wisp-fw)[]] "'
           action: drop
       - match:
-          selector: '{app="tor"} !~ "\\[(notice|warn|err)\\] |^\\[tor-fw\\] "'
+          selector: '{app="tor"} !~ "[[](notice|warn|err)[]] |^[[]tor-fw[]] "'
           action: drop
       - match:
-          selector: '{stack="cn-torvm"} |~ "(?i)\\.onion"'
+          selector: '{stack="cn-torvm"} |~ "(?i)[.]onion"'
           action: drop
     relabel_configs:
       - source_labels: ["__meta_docker_container_label_com_docker_compose_service"]

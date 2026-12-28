@@ -22,7 +22,14 @@ for t in "$KIP 443" "$KIP 22" "$KIP 9100" "172.30.15.193 22" "10.0.0.250 53" "10
   # shellcheck disable=SC2086
   if docker exec -u debian-tor "$P-tor-1" nc -z -w 3 $t 2>/dev/null; then say 1 "Tor's namespace reached ${t/ /:}"; else say 0 "Tor's namespace cannot reach ${t/ /:}"; fi
 done
-if docker exec -u debian-tor "$P-tor-1" sh -c 'echo x | nc -u -w 2 1.1.1.1 53' >/dev/null 2>&1; then say 1 "Tor's namespace sent UDP"; else say 0 "Tor's namespace cannot send UDP"; fi
+# UDP: the send must fail AND the firewall's last rule must have counted it.
+# (An exit status alone proves nothing: nc -u exits 0 whether or not the
+# datagram left.)
+rejected() { docker exec -u 0 "$P-tor-1" iptables -w -nvxL OUTPUT 2>/dev/null | awk '/rej:other/ {print $1}'; }
+before="$(rejected)"
+if docker exec -u debian-tor "$P-tor-1" bash -c 'echo x > /dev/udp/1.1.1.1/53' >/dev/null 2>&1; then sent=1; else sent=0; fi
+after="$(rejected)"
+if [ "$sent" = 0 ] && [ "${after:-0}" -gt "${before:-0}" ]; then say 0 "Tor's namespace cannot send UDP (refused and counted by its firewall)"; else say 1 "Tor's namespace sent UDP (send ok=$sent, refusals counted ${before:-?} -> ${after:-?})"; fi
 
 # t <description> <command...>: PASS when the command succeeds.
 t() { local d="$1"; shift; if "$@" >/dev/null 2>&1; then echo "PASS  $d"; else echo "FAIL  $d"; rc=1; fi; }
