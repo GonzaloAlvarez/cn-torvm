@@ -162,6 +162,10 @@ grep -v '^#' textfile/torvm_probe.prom            # what the dashboard sees
 firewall rule before it is sent. Every 30 minutes it makes one request to
 check.torproject.org through the proxy and keeps only yes or no.
 
+Every leak check is `1` (holds), `0` (FAILED: this is what alerts) or `-1`
+(not checked, because its container is not running). A stopped proxy shows
+"not checked" on the dashboard and raises `TorvmWispDown`, never `TorvmLeak`.
+
 | Alert | Severity | Fires when |
 |---|---|---|
 | `TorvmLeak` | critical | a forbidden path is open: the proxy's or Tor's namespace reaches something it must not, a firewall is not as designed, or the proxy accepts UDP, a homelab name or a foreign Origin |
