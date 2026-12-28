@@ -27,6 +27,10 @@
 #   privacy    no destination name in any container's log
 #   logs       promtail's allow-list, with the same promtail and the real
 #              file: sample lines in, exactly the allowed ones out
+#   alerts     unit tests of the alert group (test/alerts-test.yml) against
+#              cn-root-docker's rules, when that repo is checked out beside
+#              this one: every leak signal fires the critical alert, a
+#              stopped container does not
 #   mutation   the tests can fail: with the proxy's firewall opened, the
 #              canaries DO count, the resolver DOES log and the probe's leak
 #              metrics DO turn 0; then it is closed
@@ -223,6 +227,13 @@ logs() {
   return $rc
 }
 
+alerts() {
+  local up; up="$(cd ../.. && pwd)"
+  [ -f "$up/cn-root-docker/tailnet/prometheus/alerts.yml" ] || { echo "  SKIPPED: cn-root-docker is not checked out beside this repo (the rules live there)"; return 0; }
+  docker run --rm -v "$up/$(basename "$(cd .. && pwd)"):/w/cn-torvm:ro" -v "$up/cn-root-docker:/w/cn-root-docker:ro" -w /w --entrypoint promtool prom/prometheus:latest test rules cn-torvm/test/alerts-test.yml 2>&1 | sed 's/^/  /' | tail -12
+  return "${PIPESTATUS[0]}"
+}
+
 mutation() {
   local rc=0 after q
   # Open the proxy's firewall (root inside the container still may), try the
@@ -273,6 +284,7 @@ step probe probe
 step canaries canaries
 step privacy privacy
 step logs logs
+step alerts alerts
 step mutation mutation
 
 if [ -z "$ONLY" ] && [ $KEEP = 0 ]; then

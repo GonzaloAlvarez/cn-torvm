@@ -189,7 +189,10 @@ sent, compared with the Tor consensus; a headless Chromium that boots the VM
 and tries every side door; `scripts/probe.sh` run against the rehearsal (what
 the alerts read: every check green, no destination in the metrics); and a
 mutation step that opens the proxy's firewall on purpose to show that the
-canaries do count and that the leak metrics do turn 0. `--with-browser` also
+canaries do count and that the leak metrics do turn 0. It also feeds sample
+lines through promtail's allow-list with the real promtail, and runs
+`test/alerts-test.yml`: unit tests of the alert group (every leak signal fires
+the critical alert; a stopped container does not). `--with-browser` also
 installs and starts Tor Browser in the VM.
 
 ## Residual risks

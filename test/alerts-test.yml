@@ -1,0 +1,123 @@
+# cn-torvm — unit tests for the alert group `cn-torvm`, which lives in
+# cn-root-docker/tailnet/prometheus/alerts.yml (checked out beside this repo).
+# The two critical alerts must fire on every leak signal, and must stay quiet
+# when a container is merely down. (Firing is asserted on the ALERTS series:
+# promtool's own alert comparison would need every annotation text repeated.) Run from the directory that holds both
+# repos:
+#   docker run --rm -v "$PWD:/w:ro" -w /w --entrypoint promtool prom/prometheus:latest \
+#     test rules cn-torvm/test/alerts-test.yml
+rule_files:
+  - ../../cn-root-docker/tailnet/prometheus/alerts.yml
+evaluation_interval: 1m
+
+tests:
+  # Healthy: nothing of this stack fires.
+  - interval: 1m
+    input_series:
+      - { series: 'torvm_leak_wisp_ok', values: '1x30' }
+      - { series: 'torvm_leak_tor_ok', values: '1x30' }
+      - { series: 'torvm_fw_rules_ok{container="wisp"}', values: '1x30' }
+      - { series: 'torvm_fw_rules_ok{container="tor"}', values: '1x30' }
+      - { series: 'torvm_service_up{service="wisp"}', values: '1x30' }
+      - { series: 'torvm_service_up{service="tor"}', values: '1x30' }
+      - { series: 'torvm_service_up{service="page"}', values: '1x30' }
+      - { series: 'torvm_wisp_udp_refused_ok', values: '1x30' }
+      - { series: 'torvm_wisp_homelab_refused_ok', values: '1x30' }
+      - { series: 'torvm_wisp_origin_check_ok', values: '1x30' }
+      - { series: 'torvm_wisp_session_ok', values: '1x30' }
+      - { series: 'torvm_tor_check', values: '1x30' }
+      - { series: 'torvm_tor_bootstrap_percent', values: '100x30' }
+      - { series: 'torvm_tor_version_ok', values: '1x30' }
+    alert_rule_test:
+      - { eval_time: 20m, alertname: TorvmLeak, exp_alerts: [] }
+      - { eval_time: 20m, alertname: TorvmNotTor, exp_alerts: [] }
+      - { eval_time: 20m, alertname: TorvmTorDown, exp_alerts: [] }
+      - { eval_time: 20m, alertname: TorvmWispDown, exp_alerts: [] }
+      - { eval_time: 20m, alertname: TorvmPageDown, exp_alerts: [] }
+
+  # The proxy's namespace reaches something forbidden: critical after 3 minutes.
+  - interval: 1m
+    input_series:
+      - { series: 'torvm_leak_wisp_ok', values: '1 1 0x20' }
+    alert_rule_test:
+      - { eval_time: 3m, alertname: TorvmLeak, exp_alerts: [] }
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="TorvmLeak",alertstate="firing",severity="critical"})'
+        eval_time: 6m
+        exp_samples: [{ labels: '{}', value: 1 }]
+
+  # Tor's namespace reaches something private.
+  - interval: 1m
+    input_series:
+      - { series: 'torvm_leak_tor_ok', values: '0x20' }
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="TorvmLeak",alertstate="firing",severity="critical"})'
+        eval_time: 5m
+        exp_samples: [{ labels: '{}', value: 1 }]
+
+  # A firewall is not as designed while both containers run.
+  - interval: 1m
+    input_series:
+      - { series: 'torvm_fw_rules_ok{container="wisp"}', values: '0x20' }
+      - { series: 'torvm_fw_rules_ok{container="tor"}', values: '1x20' }
+      - { series: 'torvm_service_up{service="wisp"}', values: '1x20' }
+      - { series: 'torvm_service_up{service="tor"}', values: '1x20' }
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="TorvmLeak",alertstate="firing",severity="critical",container="wisp"})'
+        eval_time: 5m
+        exp_samples: [{ labels: '{}', value: 1 }]
+
+  # The proxy is DOWN (its rules cannot be read): not a leak, a warning.
+  - interval: 1m
+    input_series:
+      - { series: 'torvm_fw_rules_ok{container="wisp"}', values: '0x20' }
+      - { series: 'torvm_fw_rules_ok{container="tor"}', values: '1x20' }
+      - { series: 'torvm_service_up{service="wisp"}', values: '0x20' }
+      - { series: 'torvm_service_up{service="tor"}', values: '1x20' }
+      - { series: 'torvm_wisp_session_ok', values: '0x20' }
+      - { series: 'torvm_leak_tor_ok', values: '1x20' }
+    alert_rule_test:
+      - { eval_time: 10m, alertname: TorvmLeak, exp_alerts: [] }
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="TorvmWispDown",alertstate="firing",severity="warning"})'
+        eval_time: 10m
+        exp_samples: [{ labels: '{}', value: 1 }]
+
+  # The proxy accepts what it must refuse.
+  - interval: 1m
+    input_series:
+      - { series: 'torvm_wisp_homelab_refused_ok', values: '0x20' }
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="TorvmLeak",alertstate="firing",severity="critical"})'
+        eval_time: 5m
+        exp_samples: [{ labels: '{}', value: 1 }]
+
+  # check.torproject.org says NOT Tor: critical within two minutes. "Did not
+  # complete" (-1) is not this alert.
+  - interval: 1m
+    input_series:
+      - { series: 'torvm_tor_check', values: '1 1 0x10' }
+    alert_rule_test:
+      - { eval_time: 2m, alertname: TorvmNotTor, exp_alerts: [] }
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="TorvmNotTor",alertstate="firing",severity="critical"})'
+        eval_time: 4m
+        exp_samples: [{ labels: '{}', value: 1 }]
+
+  - interval: 1m
+    input_series:
+      - { series: 'torvm_tor_check', values: '-1x20' }
+    alert_rule_test:
+      - { eval_time: 10m, alertname: TorvmNotTor, exp_alerts: [] }
+
+  # Tor not bootstrapped for more than ten minutes.
+  - interval: 1m
+    input_series:
+      - { series: 'torvm_tor_bootstrap_percent', values: '45x20' }
+      - { series: 'torvm_service_up{service="tor"}', values: '1x20' }
+    alert_rule_test:
+      - { eval_time: 8m, alertname: TorvmTorDown, exp_alerts: [] }
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="TorvmTorDown",alertstate="firing",severity="warning"})'
+        eval_time: 12m
+        exp_samples: [{ labels: '{}', value: 1 }]
