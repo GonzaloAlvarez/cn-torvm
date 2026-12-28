@@ -121,3 +121,18 @@ tests:
       - expr: 'count(ALERTS{alertname="TorvmTorDown",alertstate="firing",severity="warning"})'
         eval_time: 12m
         exp_samples: [{ labels: '{}', value: 1 }]
+
+  # "Not checked" (-1: the container is not running) is never a leak.
+  - interval: 1m
+    input_series:
+      - { series: 'torvm_leak_wisp_ok', values: '-1x20' }
+      - { series: 'torvm_leak_tor_ok', values: '-1x20' }
+      - { series: 'torvm_fw_rules_ok{container="wisp"}', values: '-1x20' }
+      - { series: 'torvm_fw_rules_ok{container="tor"}', values: '-1x20' }
+      - { series: 'torvm_wisp_udp_refused_ok', values: '-1x20' }
+      - { series: 'torvm_wisp_homelab_refused_ok', values: '-1x20' }
+      - { series: 'torvm_wisp_origin_check_ok', values: '-1x20' }
+      - { series: 'torvm_service_up{service="wisp"}', values: '0x20' }
+      - { series: 'torvm_service_up{service="tor"}', values: '0x20' }
+    alert_rule_test:
+      - { eval_time: 15m, alertname: TorvmLeak, exp_alerts: [] }

@@ -33,7 +33,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "min(torvm_leak_wisp_ok) * min(torvm_leak_tor_ok) * min(torvm_fw_rules_ok) * min(torvm_wisp_udp_refused_ok) * min(torvm_wisp_homelab_refused_ok) * min(torvm_wisp_origin_check_ok)",
+          "expr": "(0 * count({__name__=~\"torvm_leak_wisp_ok|torvm_leak_tor_ok|torvm_fw_rules_ok|torvm_wisp_udp_refused_ok|torvm_wisp_homelab_refused_ok|torvm_wisp_origin_check_ok\"} == 0)) or (0 * count({__name__=~\"torvm_leak_wisp_ok|torvm_leak_tor_ok|torvm_fw_rules_ok|torvm_wisp_udp_refused_ok|torvm_wisp_homelab_refused_ok|torvm_wisp_origin_check_ok\"} == -1) - 1) or (0 * count({__name__=~\"torvm_leak_wisp_ok|torvm_leak_tor_ok|torvm_fw_rules_ok|torvm_wisp_udp_refused_ok|torvm_wisp_homelab_refused_ok|torvm_wisp_origin_check_ok\"} == 1) + 1)",
           "refId": "A",
           "instant": true
         }
@@ -50,8 +50,12 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "red",
+                "color": "orange",
                 "value": null
+              },
+              {
+                "color": "red",
+                "value": 0
               },
               {
                 "color": "green",
@@ -63,6 +67,10 @@
             {
               "type": "value",
               "options": {
+                "-1": {
+                  "text": "not checked",
+                  "color": "orange"
+                },
                 "0": {
                   "text": "LEAK",
                   "color": "red"
@@ -90,7 +98,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Every leak check at once: from the proxy's namespace only Tor answers; from Tor's namespace nothing private answers; both firewalls are as designed; the proxy refuses UDP, homelab names and other Origins. Alert TorvmLeak."
+      "description": "Every leak check at once: from the proxy's namespace only Tor answers; from Tor's namespace nothing private answers; both firewalls are as designed; the proxy refuses UDP, homelab names and other Origins. Alert TorvmLeak. 'not checked' means the proxy or Tor is not running, so some checks could not run: nothing can pass through a stopped proxy, and it is not a leak."
     },
     {
       "id": 3,
@@ -638,8 +646,12 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "red",
+                "color": "orange",
                 "value": null
+              },
+              {
+                "color": "red",
+                "value": 0
               },
               {
                 "color": "green",
@@ -651,6 +663,10 @@
             {
               "type": "value",
               "options": {
+                "-1": {
+                  "text": "not checked",
+                  "color": "orange"
+                },
                 "0": {
                   "text": "FAILED",
                   "color": "red"
@@ -678,7 +694,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "From the proxy's own namespace nothing answers but Tor's SOCKS port: not kaiser, not the internet, not Docker's resolver, not the page."
+      "description": "From the proxy's own namespace nothing answers but Tor's SOCKS port: not kaiser, not the internet, not Docker's resolver, not the page. 'not checked': its container is not running."
     },
     {
       "id": 12,
@@ -711,8 +727,12 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "red",
+                "color": "orange",
                 "value": null
+              },
+              {
+                "color": "red",
+                "value": 0
               },
               {
                 "color": "green",
@@ -724,6 +744,10 @@
             {
               "type": "value",
               "options": {
+                "-1": {
+                  "text": "not checked",
+                  "color": "orange"
+                },
                 "0": {
                   "text": "FAILED",
                   "color": "red"
@@ -751,7 +775,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "From Tor's namespace no private address answers: kaiser, the LAN resolver, the stack's gateway, the VPS's tailnet address."
+      "description": "From Tor's namespace no private address answers: kaiser, the LAN resolver, the stack's gateway, the VPS's tailnet address. 'not checked': its container is not running."
     },
     {
       "id": 13,
@@ -784,8 +808,12 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "red",
+                "color": "orange",
                 "value": null
+              },
+              {
+                "color": "red",
+                "value": 0
               },
               {
                 "color": "green",
@@ -797,6 +825,10 @@
             {
               "type": "value",
               "options": {
+                "-1": {
+                  "text": "not checked",
+                  "color": "orange"
+                },
                 "0": {
                   "text": "FAILED",
                   "color": "red"
@@ -824,7 +856,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Default deny, Docker's resolver refused, exactly three accepts (loopback, replies, Tor's two ports)."
+      "description": "Default deny, Docker's resolver refused, exactly three accepts (loopback, replies, Tor's two ports). 'not checked': its container is not running."
     },
     {
       "id": 14,
@@ -857,8 +889,12 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "red",
+                "color": "orange",
                 "value": null
+              },
+              {
+                "color": "red",
+                "value": 0
               },
               {
                 "color": "green",
@@ -870,6 +906,10 @@
             {
               "type": "value",
               "options": {
+                "-1": {
+                  "text": "not checked",
+                  "color": "orange"
+                },
                 "0": {
                   "text": "FAILED",
                   "color": "red"
@@ -897,7 +937,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Default deny, Docker's resolver refused, every non-public range refused, new TCP out only."
+      "description": "Default deny, Docker's resolver refused, every non-public range refused, new TCP out only. 'not checked': its container is not running."
     },
     {
       "id": 15,
@@ -930,8 +970,12 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "red",
+                "color": "orange",
                 "value": null
+              },
+              {
+                "color": "red",
+                "value": 0
               },
               {
                 "color": "green",
@@ -943,6 +987,10 @@
             {
               "type": "value",
               "options": {
+                "-1": {
+                  "text": "not checked",
+                  "color": "orange"
+                },
                 "0": {
                   "text": "FAILED",
                   "color": "red"
@@ -970,7 +1018,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "The proxy refuses UDP streams: no DNS, no QUIC, no WebRTC from the VM."
+      "description": "The proxy refuses UDP streams: no DNS, no QUIC, no WebRTC from the VM. 'not checked': its container is not running."
     },
     {
       "id": 16,
@@ -1003,8 +1051,12 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "red",
+                "color": "orange",
                 "value": null
+              },
+              {
+                "color": "red",
+                "value": 0
               },
               {
                 "color": "green",
@@ -1016,6 +1068,10 @@
             {
               "type": "value",
               "options": {
+                "-1": {
+                  "text": "not checked",
+                  "color": "orange"
+                },
                 "0": {
                   "text": "FAILED",
                   "color": "red"
@@ -1043,7 +1099,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "LAN names, single-label names, private and IPv6 addresses are refused before Tor sees them."
+      "description": "LAN names, single-label names, private and IPv6 addresses are refused before Tor sees them. 'not checked': its container is not running."
     },
     {
       "id": 17,
@@ -1076,8 +1132,12 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "red",
+                "color": "orange",
                 "value": null
+              },
+              {
+                "color": "red",
+                "value": 0
               },
               {
                 "color": "green",
@@ -1089,6 +1149,10 @@
             {
               "type": "value",
               "options": {
+                "-1": {
+                  "text": "not checked",
+                  "color": "orange"
+                },
                 "0": {
                   "text": "FAILED",
                   "color": "red"
@@ -1116,7 +1180,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "A WebSocket from another site, the Home LAN VM's page included, gets no session."
+      "description": "A WebSocket from another site, the Home LAN VM's page included, gets no session. 'not checked': its container is not running."
     },
     {
       "id": 18,
@@ -1306,7 +1370,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "torvm_sessions_open",
+          "expr": "torvm_sessions_open or on() (0 * torvm_wisp_session_ok)",
           "refId": "A",
           "instant": true
         }

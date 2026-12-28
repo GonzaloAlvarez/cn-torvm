@@ -164,9 +164,13 @@ def dashboard():
     y = 0
 
     p.append(row(1, "State", y)); y += 1
-    p.append(stat(2, "Closed", [q("min(torvm_leak_wisp_ok) * min(torvm_leak_tor_ok) * min(torvm_fw_rules_ok) * min(torvm_wisp_udp_refused_ok) * min(torvm_wisp_homelab_refused_ok) * min(torvm_wisp_origin_check_ok)")],
-                  0, y, 3, 4, thresholds=BAD0, color_mode="background", mappings=vmap(**{"0": ("LEAK", "red"), "1": ("no leak", "green")}),
-                  desc="Every leak check at once: from the proxy's namespace only Tor answers; from Tor's namespace nothing private answers; both firewalls are as designed; the proxy refuses UDP, homelab names and other Origins. Alert TorvmLeak."))
+    # 0 if any check failed, else -1 if any could not run, else 1.
+    checks_all = '{__name__=~"torvm_leak_wisp_ok|torvm_leak_tor_ok|torvm_fw_rules_ok|torvm_wisp_udp_refused_ok|torvm_wisp_homelab_refused_ok|torvm_wisp_origin_check_ok"}'
+    p.append(stat(2, "Closed", [q(f"(0 * count({checks_all} == 0)) or (0 * count({checks_all} == -1) - 1) or (0 * count({checks_all} == 1) + 1)")],
+                  0, y, 3, 4, color_mode="background",
+                  thresholds=[{"color": "orange", "value": None}, {"color": "red", "value": 0}, {"color": "green", "value": 1}],
+                  mappings=vmap(**{"-1": ("not checked", "orange"), "0": ("LEAK", "red"), "1": ("no leak", "green")}),
+                  desc="Every leak check at once: from the proxy's namespace only Tor answers; from Tor's namespace nothing private answers; both firewalls are as designed; the proxy refuses UDP, homelab names and other Origins. Alert TorvmLeak. 'not checked' means the proxy or Tor is not running, so some checks could not run: nothing can pass through a stopped proxy, and it is not a leak.") )
     p.append(stat(3, "Exit", [q("torvm_tor_check")], 3, y, 3, 4, color_mode="background",
                   thresholds=[{"color": "orange", "value": None}, {"color": "red", "value": 0}, {"color": "green", "value": 1}],
                   mappings=vmap(**{"-1": ("no verdict", "orange"), "0": ("NOT TOR", "red"), "1": ("Tor", "green")}),
@@ -203,8 +207,10 @@ def dashboard():
         if expr is None:
             p.append(stat(pid, title, [q("time() - torvm_probe_last_run_timestamp_seconds")], i * 3, y, 3, 3, unit="s", thresholds=older_than(180, 600), desc=desc))
         else:
-            p.append(stat(pid, title, [q(expr)], i * 3, y, 3, 3, thresholds=BAD0, color_mode="background",
-                          mappings=vmap(**{"0": ("FAILED", "red"), "1": ("holds", "green")}), desc=desc))
+            p.append(stat(pid, title, [q(expr)], i * 3, y, 3, 3, color_mode="background",
+                          thresholds=[{"color": "orange", "value": None}, {"color": "red", "value": 0}, {"color": "green", "value": 1}],
+                          mappings=vmap(**{"-1": ("not checked", "orange"), "0": ("FAILED", "red"), "1": ("holds", "green")}),
+                          desc=desc + " 'not checked': its container is not running."))
     y += 3
     p.append(ts(19, "Refused by the firewalls, packets per minute",
                 [q('rate(torvm_fw_packets_total{rule=~"rej:.*"}[5m]) * 60', "{{container}} {{rule}}")], 0, y, 12, 7, min_=0,
@@ -215,7 +221,7 @@ def dashboard():
     y += 7
 
     p.append(row(30, "Use — counts only, never where", y)); y += 1
-    p.append(stat(31, "VMs connected now", [q("torvm_sessions_open")], 0, y, 4, 4, thresholds=BLUE, decimals=0))
+    p.append(stat(31, "VMs connected now", [q("torvm_sessions_open or on() (0 * torvm_wisp_session_ok)")], 0, y, 4, 4, thresholds=BLUE, decimals=0))
     p.append(stat(32, "Sessions, 24 h", [q("round(increase(torvm_sessions_total[24h]))")], 4, y, 4, 4, thresholds=BLUE, decimals=0))
     p.append(stat(33, "Connections via Tor, 24 h", [q("round(sum(increase(torvm_streams_total[24h])))")], 8, y, 4, 4, thresholds=BLUE, decimals=0))
     p.append(stat(34, "Failed in Tor, 24 h", [q("round(increase(torvm_socks_failures_total[24h]))")], 12, y, 4, 4, thresholds=BLUE, decimals=0,

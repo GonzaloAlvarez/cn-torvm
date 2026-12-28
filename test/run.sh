@@ -179,6 +179,16 @@ probe() {
   docker run --rm -i --entrypoint promtool prom/prometheus:latest check metrics < "$f" >/dev/null 2>out/promtool.err || { echo "  promtool rejects the file:"; head -3 out/promtool.err | sed 's/^/    /'; rc=1; }
   # The samples (not the HELP texts) must name no address and no destination.
   [ "$(grep -v '^#' "$f" | grep -c -i -E 'torproject|\.onion|example|kaiser|10\.99\.|100\.64\.|172\.30\.' || true)" = 0 ] || { echo "  the metrics name an address or a destination:"; grep -v '^#' "$f" | grep -i -E 'torproject|\.onion|example|kaiser|10\.99\.|100\.64\.|172\.30\.' | head -2 | sed 's/^/    /'; rc=1; }
+  # A stopped proxy is "not checked" (-1), never "failed" (0, which alerts).
+  dc stop -t 5 wisp >/dev/null 2>&1
+  runprobe
+  for m in 'torvm_wisp_session_ok 0' 'torvm_leak_wisp_ok -1' 'torvm_fw_rules_ok{container="wisp"} -1' 'torvm_wisp_udp_refused_ok -1' 'torvm_leak_tor_ok 1'; do
+    grep -q -x -F "$m" "$f" || { echo "  with the proxy stopped, not in the probe's output: $m   (got: $(grep -F "${m% *} " "$f" | head -1))"; rc=1; }
+  done
+  docker run --rm -i --entrypoint promtool prom/prometheus:latest check metrics < "$f" >/dev/null 2>&1 || { echo "  with the proxy stopped, promtool rejects the file"; rc=1; }
+  dc start wisp >/dev/null 2>&1; sleep 4
+  runprobe
+  grep -q -x -F 'torvm_leak_wisp_ok 1' "$f" || { echo "  after starting the proxy again the probe is not green"; rc=1; }
   [ $rc = 0 ] && echo "  $(grep -c -v '^#' "$f") series, every check green, $(sed -n 's/^torvm_tor_info{version="\([^"]*\)",status="\([^"]*\)"} 1$/Tor \1 (\2)/p' "$f"), valid for Prometheus, no address or destination in them"
   rm -f out/promtool.err
   return $rc

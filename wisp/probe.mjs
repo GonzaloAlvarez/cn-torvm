@@ -166,14 +166,19 @@ async function metrics() {
 // The answer of check.torproject.org, reduced to yes/no. The address it
 // reports is the exit's and is not kept.
 async function torcheck(quiet = false) {
-  let ok = 0;
-  try {
-    const c = await open();
-    const body = await httpsGet(c, "check.torproject.org", "/api/ip");
-    c.close();
-    ok = /"IsTor"\s*:\s*true/.test(body) ? 1 : 0;
-    if (!/"IsTor"/.test(body)) ok = -1;                          // no verdict: the check itself failed
-  } catch { ok = -1; }
+  // Up to three tries, each on a new session (so a new circuit): a slow
+  // circuit or a slow answer is common on Tor and is not a verdict. A verdict
+  // (1 or 0) is final and never retried away.
+  let ok = -1;
+  for (let attempt = 0, t0 = Date.now(); attempt < 3 && ok === -1 && Date.now() - t0 < 60000; attempt++) {
+    let c;
+    try {
+      c = await open();
+      const body = await httpsGet(c, "check.torproject.org", "/api/ip", 25000);
+      if (/"IsTor"/.test(body)) ok = /"IsTor"\s*:\s*true/.test(body) ? 1 : 0;
+    } catch { /* no verdict from this try */ }
+    try { c?.close(); } catch { /* already closed */ }
+  }
   g("torvm_tor_check", "check.torproject.org through the proxy: 1 = it sees a Tor exit, 0 = it does NOT (a leak), -1 = the check did not complete", ok);
   g("torvm_tor_check_timestamp_seconds", "When the Tor check last ran", Math.floor(Date.now() / 1000));
   if (!quiet) console.log(out.join("\n"));

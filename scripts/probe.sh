@@ -10,6 +10,8 @@
 #   torvm_front_route_ok{route}         the front reaches the page / the proxy
 #   torvm_leak_wisp_ok                  from the proxy's namespace only Tor's
 #                                       SOCKS port answers. 0 must never happen
+#   (every check below and above is 1 = holds, 0 = FAILED, -1 = not checked
+#    because its container is not running: a stopped proxy is not a leak)
 #   torvm_leak_tor_ok                   from Tor's namespace no private address
 #                                       answers (the LAN, kaiser, the tailnet)
 #   torvm_fw_rules_ok{container}        each firewall is installed as designed
@@ -46,6 +48,7 @@ tmo() { if command -v timeout >/dev/null 2>&1; then timeout "$T" "$@"; else "$@"
 dex() { tmo docker exec "$@"; }
 ok() { if "$@" >/dev/null 2>&1; then echo 1; else echo 0; fi; }
 c() { echo "$P-$1-1"; }
+running() { [ "$(tmo docker inspect -f '{{.State.Running}}' "$(c "$1")" 2>/dev/null)" = true ]; }
 FETCH='fetch(process.argv[1]).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))'
 gauge() { printf '# HELP %s %s\n# TYPE %s gauge\n' "$1" "$2" "$1"; }
 
@@ -61,16 +64,29 @@ trap 'rm -f "$out"' EXIT
   echo "torvm_front_route_ok{route=\"wisp\"} $(ok dex "$(c front)" wget -qO- http://127.0.0.1:8080/healthz/wisp)"
 
   # The proxy: its namespace, and what it refuses.
-  dex -u 10001 "$(c wisp)" node /app/probe.mjs 2>/dev/null \
-    || printf '%s\n' '# TYPE torvm_wisp_session_ok gauge' 'torvm_wisp_session_ok 0'
+  # (Captured first: a probe that dies half-way must not leave half a list.)
+  if W_OUT="$(dex -u 10001 "$(c wisp)" node /app/probe.mjs 2>/dev/null)"; then
+    printf '%s\n' "$W_OUT"
+  else
+    # The proxy is stopped or does not answer: no session, and its checks
+    # could not run. -1 ("not checked"), never 0 (which means a leak).
+    gauge torvm_wisp_session_ok "A session opens with the page's Origin (0 = the proxy is stopped or does not answer)"
+    echo "torvm_wisp_session_ok 0"
+    for m in torvm_leak_wisp_ok torvm_wisp_udp_refused_ok torvm_wisp_homelab_refused_ok torvm_wisp_origin_check_ok; do
+      gauge "$m" "Not checked: the proxy is stopped or does not answer (-1)"
+      echo "$m -1"
+    done
+  fi
   dex -u 10001 "$(c wisp)" node /app/probe.mjs --stats 2>/dev/null || true
 
   # Tor's namespace: nothing private may answer. KAISER_IP is the host's LAN
   # address; the rest are the stack's own gateway, the LAN resolver and the
   # VPS's tailnet address.
   KIP="$(dex "$(c wisp)" printenv KAISER_IP 2>/dev/null | tr -d '\r')"
-  gauge torvm_leak_tor_ok "From Tor's namespace no private address answers (0 = the LAN, kaiser or the tailnet was reachable)"
-  if dex -u debian-tor "$(c tor)" true 2>/dev/null; then
+  gauge torvm_leak_tor_ok "From Tor's namespace no private address answers (0 = the LAN, kaiser or the tailnet was reachable; -1 = not checked, Tor is not running)"
+  if ! running tor; then
+    echo "torvm_leak_tor_ok -1"
+  elif dex -u debian-tor "$(c tor)" true 2>/dev/null; then
     leak=1
     # CN_TORVM_EXTRA_FORBIDDEN: more targets, "host:port,host:port" (the rehearsal's canaries).
     IFS=',' read -r -a extra <<< "${CN_TORVM_EXTRA_FORBIDDEN:-}"
@@ -82,13 +98,15 @@ trap 'rm -f "$out"' EXIT
 
   # The two firewalls, as designed: default deny, the resolver refused, and
   # exactly the accepts each one should have.
-  gauge torvm_fw_rules_ok "The container's firewall is installed as designed (default deny; only the intended accepts)"
+  gauge torvm_fw_rules_ok "The container's firewall is installed as designed (default deny; only the intended accepts; -1 = the container is not running)"
   W="$(dex -u 0 "$(c wisp)" iptables -w -S 2>/dev/null || true)"
-  if grep -q -- '-P OUTPUT DROP' <<< "$W" && grep -q -- '-P INPUT DROP' <<< "$W" \
+  if ! running wisp; then echo 'torvm_fw_rules_ok{container="wisp"} -1'
+  elif grep -q -- '-P OUTPUT DROP' <<< "$W" && grep -q -- '-P INPUT DROP' <<< "$W" \
      && grep -q 'rej:docker-dns' <<< "$W" && [ "$(grep -c -- '^-A OUTPUT .*-j ACCEPT' <<< "$W")" = 3 ]; then
     echo 'torvm_fw_rules_ok{container="wisp"} 1'; else echo 'torvm_fw_rules_ok{container="wisp"} 0'; fi
   R="$(dex -u 0 "$(c tor)" iptables -w -S 2>/dev/null || true)"
-  if grep -q -- '-P OUTPUT DROP' <<< "$R" && grep -q -- '-P INPUT DROP' <<< "$R" \
+  if ! running tor; then echo 'torvm_fw_rules_ok{container="tor"} -1'
+  elif grep -q -- '-P OUTPUT DROP' <<< "$R" && grep -q -- '-P INPUT DROP' <<< "$R" \
      && grep -q 'rej:docker-dns' <<< "$R" && [ "$(grep -c 'rej:nonpublic' <<< "$R")" -ge 13 ] \
      && [ "$(grep -c -- '^-A OUTPUT .*-j ACCEPT' <<< "$R")" = 3 ]; then
     echo 'torvm_fw_rules_ok{container="tor"} 1'; else echo 'torvm_fw_rules_ok{container="tor"} 0'; fi
