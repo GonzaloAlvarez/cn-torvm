@@ -228,12 +228,12 @@ logs() {
   local rc=0 n
   n="$(shipped wisp '[torvm] session open conn=3' '[wisp-fw] rules installed' 'connecting to example.com:443' '(node:1) Warning: something' '[torvm] oops abcdef.onion')"
   [ "$n" = 2 ] || { echo "  proxy: $n of 5 sample lines would be shipped (expected its 2 own lines)"; rc=1; }
-  n="$(shipped tor 'Dec 28 04:16:53.000 [notice] Bootstrapped 100% (done): Done' '[tor-fw] rules installed on eth1' 'a stray line 1.2.3.4' 'Dec 28 04:17:00.000 [warn] about xyz.ONION here' 'Dec 28 04:18:00.000 [err] broken')"
-  [ "$n" = 3 ] || { echo "  Tor: $n of 5 sample lines would be shipped (expected 3)"; rc=1; }
+  n="$(shipped tor 'Dec 28 04:16:53.000 [notice] Bootstrapped 100% (done): Done' '[tor-fw] rules installed on eth1' 'a stray line 1.2.3.4' 'Dec 28 04:17:00.000 [warn] about xyz.ONION here' 'Dec 28 04:18:00.000 [err] broken' 'Dec 28 04:19:03.000 [notice] New control connection opened.')"
+  [ "$n" = 3 ] || { echo "  Tor: $n of 6 sample lines would be shipped (expected 3)"; rc=1; }
   n="$(shipped front '172.30.15.1 - - "GET /healthz HTTP/1.1" 200' 'GET /foo.onion')"
   [ "$n" = 1 ] || { echo "  front: $n of 2 sample lines would be shipped (expected 1)"; rc=1; }
   rm -f out/promtail-test.yml
-  [ $rc = 0 ] && echo "  promtail accepts the file and ships only the allowed line shapes (proxy 2 of 5, Tor 3 of 5, front 1 of 2; nothing with .onion)"
+  [ $rc = 0 ] && echo "  promtail accepts the file and ships only the allowed line shapes (proxy 2 of 5, Tor 3 of 6, front 1 of 2; nothing with .onion)"
   return $rc
 }
 

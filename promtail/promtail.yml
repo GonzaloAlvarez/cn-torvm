@@ -33,6 +33,11 @@ scrape_configs:
       - match:
           selector: '{stack="cn-torvm"} |~ "(?i)[.]onion"'
           action: drop
+      # The probe opens Tor's control socket once a minute; that notice would
+      # bury the ones worth reading.
+      - match:
+          selector: '{app="tor"} |= "New control connection opened"'
+          action: drop
     relabel_configs:
       - source_labels: ["__meta_docker_container_label_com_docker_compose_service"]
         target_label: app
