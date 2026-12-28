@@ -1,0 +1,19 @@
+# cn-torvm resiliency manifest — consumed by amun-docker (see its README).
+# Boot unit docker-compose@cn-torvm + 5-min reconcile cron + the stack's own
+# cron jobs. No NFS gate: this stack has no NAS and no state but Tor's guards.
+boot:
+  enabled: true
+reconcile:
+  enabled: true
+  schedule: "*/5 * * * *"
+cron:
+  # torvm_* textfile metrics: the leak checks (local only: every forbidden
+  # attempt is refused before it is sent), Tor's bootstrap and version state,
+  # sessions and byte counts; every 30 minutes one request to
+  # check.torproject.org through Tor.
+  - { name: probe, schedule: "* * * * *", script: scripts/probe.sh }
+  # Tor is a local build of Debian's package: rebuild it weekly so security
+  # updates arrive (Watchtower cannot see it). Monday 05:40.
+  - { name: tor-rebuild, schedule: "40 5 * * 1", script: scripts/tor-rebuild.sh }
+  # Is the pinned unkernel release still the newest? Once a day.
+  - { name: update-check, schedule: "23 5 * * *", script: scripts/update-check.sh }

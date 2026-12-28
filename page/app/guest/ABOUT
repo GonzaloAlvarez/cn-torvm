@@ -1,0 +1,19 @@
+Tor VM: this VM's only network is Tor
+
+  network       every connection is handed to Tor by name. There is no other
+                way out: no LAN, no direct internet, no DNS, no UDP.
+  Tor Browser   the official build for this CPU, signature-checked, using the
+                stack's Tor with a separate circuit per site. Use it for the
+                web: it is the only browser here on purpose.
+  other tools   curl, apt, ssh and the rest also go through Tor, but nothing
+                hides what they are; do not sign in to personal accounts.
+
+  torcheck      asks check.torproject.org whether this is Tor
+  torbrowser    starts Tor Browser (this tile does it too)
+
+.onion addresses work (curl refuses them by itself; give it Tor's SOCKS port:
+curl --socks5-hostname 192.0.2.1:9150 ...). Ping, UDP and inbound
+connections do not. You can
+paste into this VM; nothing is copied out of it. Its disk is this browser's
+storage: Settings > Storage resets it.
+

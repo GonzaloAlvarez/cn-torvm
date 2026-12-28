@@ -1,0 +1,90 @@
+# cn-torvm — the only listener of the stack (sidecar netns :8080; LAN via
+# kaiser's traefik-lan → 127.0.0.1:8017, tailnet via traefik-lab →
+# torvm.ts.gn.al:8080). Authentik forward-auth runs at both Traefiks, not
+# here, so everything but the health paths is refused to any other peer.
+#
+# Bodies pass through untouched (no gzip, no cache: unkernel reads the distro
+# image with Range requests and compares strong ETags across 200 and 206),
+# and COOP/COEP are the page server's own: never add a second copy here.
+#
+# What this front ADDS, because the Tor VM's page must be able to reach
+# nothing but its own origin:
+#   - a Content-Security-Policy: scripts, connections, images, frames and
+#     forms only from this origin. No inline script (page/patch.mjs moved the
+#     one upstream has), 'wasm-unsafe-eval' for the kernel and its JIT;
+#   - a Permissions-Policy that denies the devices and sensors of the
+#     operator's computer, and reading or writing its clipboard by script;
+#   - no Referer to anyone;
+#   - 404 for the guest-preview paths: its service worker would serve pages
+#     from the VM inside this origin.
+events {}
+http {
+  server_tokens off;
+  access_log /dev/stdout;
+  error_log /dev/stderr warn;
+
+  upstream page { server ${PAGE_ADDR}:3000; keepalive 8; }
+
+  # Who may reach the gated locations: only the two Traefiks, because that is
+  # where Authentik is enforced. kaiser's traefik-lan arrives through the
+  # published port (source: the bridge gateway), traefik-lab from the VPS's
+  # tailnet address. Anything else that can dial this port skips the gate (by
+  # the tailnet ACL: the operator's own devices), so it gets 403. Loopback is
+  # this namespace itself.
+  geo $from_a_traefik {
+    default 0;
+    127.0.0.1 1;
+    ${FRONT_PEER_LAN} 1;
+    ${FRONT_PEER_TAILNET} 1;
+  }
+
+  server {
+    listen 8080;
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ${TORVM_CONNECT}; worker-src 'self' blob:; manifest-src 'self'; media-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+    add_header Permissions-Policy "accelerometer=(), bluetooth=(), browsing-topics=(), camera=(), clipboard-read=(), clipboard-write=(), display-capture=(), encrypted-media=(), gamepad=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), local-fonts=(), magnetometer=(), microphone=(), midi=(), payment=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), window-management=(), xr-spatial-tracking=()" always;
+    add_header Referrer-Policy "no-referrer" always;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    gzip off;
+
+    # This container only (its Docker healthcheck): liveness, no upstream.
+    location = /front-health { access_log off; default_type text/plain; return 200 "ok\n"; }
+
+    # Ungated at both Traefiks, for probes and the homepages.
+    location = /healthz {
+      access_log off;
+      proxy_pass http://${PAGE_ADDR}:3000/manifest.webmanifest;
+      proxy_connect_timeout 2s; proxy_read_timeout 3s;
+    }
+    location = /healthz/wisp {
+      access_log off;
+      proxy_pass http://${WISP_ADDR}:6001/healthz;
+      proxy_connect_timeout 2s; proxy_read_timeout 3s;
+    }
+
+    # The guest preview: never on this origin.
+    location = /vm-sw.js { return 404; }
+    location = /vm-ws.js { return 404; }
+    location ^~ /vm/     { return 404; }
+
+    # The VM's network. Exact path: wisp-js treats any other path as a plain
+    # WebSocket-to-TCP proxy, and server.mjs refuses those too.
+    location = /wisp/ {
+      if ($from_a_traefik = 0) { return 403; }
+      proxy_pass http://${WISP_ADDR}:6001;
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection "upgrade";
+      proxy_read_timeout 1d;
+      proxy_send_timeout 1d;
+    }
+
+    location / {
+      if ($from_a_traefik = 0) { return 403; }
+      proxy_pass http://page;
+      proxy_set_header Connection "";
+    }
+  }
+}

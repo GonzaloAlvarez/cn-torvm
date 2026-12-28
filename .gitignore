@@ -1,0 +1,6 @@
+.env
+textfile/
+test/out/
+*.bak
+.DS_Store
+__pycache__/

@@ -1,0 +1,10 @@
+{
+  "name": "cn-torvm-wisp",
+  "private": true,
+  "type": "module",
+  "description": "Wisp proxy of cn-torvm: wisp-js whose only outbound socket is SOCKS to the Tor container",
+  "dependencies": {
+    "@mercuryworkshop/wisp-js": "0.5.4",
+    "ws": "^8.23.1"
+  }
+}

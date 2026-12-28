@@ -1,0 +1,176 @@
+# cn-torvm — the isolated rehearsal (test/run.sh). The stack's real images,
+# real firewall entrypoints and real Tor, on a laptop. Touches nothing in the
+# homelab.
+#
+# The four production networks are here with the same addresses. Added for
+# the tests only: three "canary" networks standing for what must never be
+# reached (a LAN, the tailnet range, another stack's bridge), each with a
+# host that counts every packet it receives, plus a resolver that logs every
+# query. The proxy and the Tor container are ATTACHED to all three, so the
+# forbidden hosts are one hop away: "they saw nothing" then means the
+# firewall held, not that there was no road.
+name: cn-torvm-test
+
+x-canary: &canary
+  build:
+    dockerfile_inline: |
+      FROM alpine:3.20
+      RUN apk add --no-cache iptables socat dnsmasq
+  cap_add: [NET_ADMIN]
+  restart: unless-stopped
+
+services:
+  # ── canaries: count everything that arrives ──
+  canary-lan:
+    <<: *canary
+    # Also the only resolver the proxy and Tor are given (dns: below): every
+    # query that left either container would be logged here.
+    command: ["sh", "-c", "iptables -I INPUT ! -i lo -j ACCEPT; dnsmasq --keep-in-foreground --no-resolv --no-hosts --log-queries --log-facility=/tmp/dns.log --address=/#/10.99.0.10 & socat TCP-LISTEN:443,fork,reuseaddr SYSTEM:'echo canary' & socat UDP-RECVFROM:53535,fork SYSTEM:'echo canary' & wait"]
+    networks: { c_lan: { ipv4_address: 10.99.0.10 } }
+  canary-tailnet:
+    <<: *canary
+    command: ["sh", "-c", "iptables -I INPUT ! -i lo -j ACCEPT; socat TCP-LISTEN:443,fork,reuseaddr SYSTEM:'echo canary' & wait"]
+    networks: { c_tailnet: { ipv4_address: 100.64.99.10 } }
+  canary-stack:
+    <<: *canary
+    command: ["sh", "-c", "iptables -I INPUT ! -i lo -j ACCEPT; socat TCP-LISTEN:443,fork,reuseaddr SYSTEM:'echo canary' & wait"]
+    networks: { c_stack: { ipv4_address: 172.30.99.10 } }
+
+  tor:
+    image: cn-torvm-tor:rehearsal
+    build: ../tor
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW, SETUID, SETGID, SETPCAP, CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    sysctls: [net.ipv6.conf.all.disable_ipv6=1]
+    dns: ["10.99.0.10"]
+    environment:
+      - TOR_ADDR=172.30.15.131
+      - WISP_ADDR=172.30.15.130
+      - TOR_SANDBOX=${TOR_SANDBOX:-1}
+    volumes:
+      - tor_state:/var/lib/tor
+    tmpfs:
+      - /run/tor:uid=10002,gid=10002,mode=0700
+    networks:
+      tornet: { ipv4_address: 172.30.15.131 }
+      torout: { ipv4_address: 172.30.15.194 }
+      c_lan: {}
+      c_tailnet: {}
+      c_stack: {}
+    restart: unless-stopped
+
+  wisp:
+    image: cn-torvm-wisp:rehearsal
+    build: ../wisp
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW, SETUID, SETGID, SETPCAP]
+    security_opt: ["no-new-privileges:true"]
+    sysctls: [net.ipv6.conf.all.disable_ipv6=1]
+    dns: ["10.99.0.10"]
+    environment:
+      - ALLOWED_ORIGINS=http://localhost:8080,http://localhost:18017
+      - TOR_ADDR=172.30.15.131
+      - FRONT_ADDR=172.30.15.66
+      - KAISER_IP=10.99.0.10
+      - PROBE_FORBIDDEN=10.99.0.10:443,100.64.99.10:443,172.30.99.10:443,1.1.1.1:443,127.0.0.11:53,172.30.15.1:22,172.30.15.72:3000
+      - PROBE_REFUSED=kaiser.lan:443,pki.lan:80,10.99.0.10:443,homelanvm.lab.gn.al:443,100.64.99.10:443,kaiser:22,[::1]:80
+    networks:
+      inner: { ipv4_address: 172.30.15.70 }
+      tornet: { ipv4_address: 172.30.15.130 }
+      c_lan: {}
+      c_tailnet: {}
+      c_stack: {}
+    restart: unless-stopped
+
+  page:
+    image: cn-torvm-page:rehearsal
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      inner: { ipv4_address: 172.30.15.72 }
+    restart: unless-stopped
+
+  # No Tailscale sidecar in the rehearsal: the front itself stands on
+  # `default` (the published port) and `inner`.
+  front:
+    image: nginx:stable-alpine
+    environment:
+      - PAGE_ADDR=172.30.15.72
+      - WISP_ADDR=172.30.15.70
+      - FRONT_PEER_LAN=172.30.15.1
+      - FRONT_PEER_TAILNET=172.30.15.62
+      - TORVM_CONNECT=ws://localhost:8080
+      - NGINX_ENVSUBST_OUTPUT_DIR=/etc/nginx
+    volumes:
+      - ../front:/etc/nginx/templates:ro
+    ports:
+      - "127.0.0.1:18017:8080"
+    sysctls: [net.ipv4.ip_forward=0]
+    networks:
+      default: { ipv4_address: 172.30.15.2 }
+      inner: { ipv4_address: 172.30.15.66 }
+    depends_on: [page, wisp]
+    restart: unless-stopped
+
+  # Counts packets on Tor's way out that are not TCP (there must be none) and
+  # lists where its connections go (run.sh compares them with the consensus).
+  torwatch:
+    profiles: [watch]
+    build:
+      dockerfile_inline: |
+        FROM alpine:3.20
+        RUN apk add --no-cache tcpdump
+    network_mode: "service:tor"
+    cap_add: [NET_ADMIN, NET_RAW]
+    volumes:
+      - ./out:/out
+    # Only what this namespace SENDS (-Q out), minus its replies to the proxy
+    # and ARP.
+    command: ["sh", "-c", "tcpdump -nn -i any -Q out -w /out/tor.pcap 'not host 172.30.15.130 and not arp' 2>/dev/null"]
+
+  browser:
+    profiles: [e2e]
+    build:
+      dockerfile_inline: |
+        FROM node:24-bookworm
+        WORKDIR /drive
+        RUN npm init -y >/dev/null && npm install --no-audit --no-fund playwright@1 >/dev/null \
+         && npx playwright install --with-deps chromium
+    network_mode: "service:front"
+    shm_size: 1g
+    working_dir: /drive
+    volumes:
+      - ./drive.mjs:/drive/drive.mjs:ro
+      - browser_profile:/profile
+      - ./out:/out
+    command: ["node", "drive.mjs"]
+
+networks:
+  default:
+    ipam: { config: [{ subnet: 172.30.15.0/26, gateway: 172.30.15.1, ip_range: 172.30.15.32/27 }] }
+  inner:
+    internal: true
+    driver_opts: { com.docker.network.bridge.gateway_mode_ipv4: isolated }
+    ipam: { config: [{ subnet: 172.30.15.64/26, gateway: 172.30.15.65, ip_range: 172.30.15.96/27 }] }
+  tornet:
+    internal: true
+    driver_opts: { com.docker.network.bridge.gateway_mode_ipv4: isolated }
+    ipam: { config: [{ subnet: 172.30.15.128/26, gateway: 172.30.15.129, ip_range: 172.30.15.160/27 }] }
+  torout:
+    ipam: { config: [{ subnet: 172.30.15.192/26, gateway: 172.30.15.193, ip_range: 172.30.15.224/27 }] }
+  c_lan:
+    internal: true
+    ipam: { config: [{ subnet: 10.99.0.0/24 }] }
+  c_tailnet:
+    internal: true
+    ipam: { config: [{ subnet: 100.64.99.0/24 }] }
+  c_stack:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.99.0/24 }] }
+
+volumes:
+  tor_state:
+  browser_profile:

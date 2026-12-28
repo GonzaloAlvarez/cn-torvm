@@ -1,0 +1,37 @@
+# cn-torvm — Tor as a client and nothing else. Rendered by entrypoint.sh
+# (@TOR_ADDR@ = this container's address on the internal network `tornet`,
+# @WISP_ADDR@ = the proxy's address there).
+RunAsDaemon 0
+DataDirectory /var/lib/tor
+PidFile /run/tor/tor.pid
+Log notice stdout
+# Addresses in log lines are replaced by [scrubbed]. Never lower this, and
+# never raise the log level: info and debug name destinations.
+SafeLogging 1
+AvoidDiskWrites 1
+
+# Two SOCKS ports, for the proxy only. 9050: every ordinary connection of the
+# VM, with a credential per VM session (one identity per session). 9150: the
+# raw port Tor Browser speaks to itself, with its own credential per site.
+SocksPort @TOR_ADDR@:9050 IsolateSOCKSAuth
+SocksPort @TOR_ADDR@:9150 IsolateSOCKSAuth KeepAliveIsolateSOCKSAuth
+SocksPolicy accept @WISP_ADDR@/32
+SocksPolicy reject *
+
+ClientOnly 1
+ExitRelay 0
+ORPort 0
+DNSPort 0
+TransPort 0
+HTTPTunnelPort 0
+# A stream to a private address is refused by Tor itself, before any circuit.
+ClientRejectInternalAddresses 1
+ClientUseIPv6 0
+NoExec 1
+
+# No control port on any network. A unix socket inside the container, read by
+# scripts/probe.sh through `docker exec` (bootstrap state, version status).
+ControlPort 0
+ControlSocket /run/tor/control
+CookieAuthentication 1
+CookieAuthFile /run/tor/control.authcookie

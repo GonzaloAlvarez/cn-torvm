@@ -1,0 +1,422 @@
+# cn-torvm — "Tor VM": unkernel (Linux in a browser tab) whose only network is
+# Tor. https://torvm.lab.gn.al on LAN and tailnet, behind Authentik
+# forward-auth (infra-admins) at both Traefiks.
+#
+# A browser VM cannot open sockets: every connection it makes goes over one
+# WebSocket to `wisp`. Here `wisp` can do one thing with a connection: hand
+# it to `tor` over SOCKS, by name. Everything else in this file exists to
+# keep that true when a component misbehaves, and to keep this stack away
+# from everything else on kaiser.
+#
+# Four networks, all inside 172.30.15.0/24 (this stack owns the whole /24):
+#   default .0/26    the Tailscale sidecar only: the tailnet (ingress of the
+#                    page) and the published 127.0.0.1:8017
+#   inner   .64/26   sidecar (so nginx `front`), page, wisp. internal: no
+#                    route out; gateway mode "isolated": the host has no
+#                    address on it, so nothing here reaches kaiser's services
+#   tornet  .128/26  wisp and tor, nobody else. internal + isolated as well
+#   torout  .192/26  tor alone: the one way to the internet in this stack
+#
+#   front   nginx in the sidecar's namespace: admits only the two Traefiks,
+#           adds the page's Content-Security-Policy and Permissions-Policy,
+#           refuses the guest-preview paths
+#   page    .72   the unkernel page: one pinned release, no GPU/Vulkan, every
+#                 bridge into the operator's computer removed (page/patch.mjs)
+#   wisp    .70 / .130   the proxy; firewall in its namespace: only tor's
+#                 SOCKS ports. Unprivileged, no capabilities
+#   tor     .131 / .194  Tor, client only; firewall in its namespace: new TCP
+#                 to public addresses only, no UDP, no DNS. Unprivileged
+#
+# No NFS, no NAS, no LAN resolver, no step-ca root in the guest. Local builds
+# (page, wisp, tor) are built by setup.sh, never at boot, and are out of
+# Watchtower; tor is rebuilt weekly (scripts/tor-rebuild.sh).
+services:
+  # ── Tailscale sidecar: the page's ingress, nothing else ──
+  # On `default` (tailnet egress, the published port) and `inner` (to reach
+  # page and wisp). Forwarding is off: it must never route between the two.
+  ts-torvm:
+    image: tailscale/tailscale:latest
+    hostname: ts-torvm
+    cap_add: [NET_ADMIN, SYS_MODULE]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv4.ip_forward=0
+    volumes:
+      - ts_state:/var/lib/tailscale
+      - /lib/modules:/lib/modules:ro
+    environment:
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_AUTHKEY=${TORVM_AUTHKEY}
+      - TS_HOSTNAME=torvm
+      - TS_ACCEPT_DNS=true
+      - TS_AUTH_ONCE=true
+      - TS_USERSPACE=false
+      - TS_TAILSCALED_EXTRA_ARGS=--tun=tailscale0
+      - TS_EXTRA_ARGS=--login-server=https://${HEADSCALE_DOMAIN}
+    ports:
+      # Host port 8017 — confirmed free on kaiser (ss -tlnp, 2026-12-27).
+      - "127.0.0.1:8017:8080"
+    networks:
+      # `inner` is internal, so the default route can only come from `default`
+      # (scripts/selftest.sh checks it).
+      default:
+        ipv4_address: 172.30.15.2
+      inner:
+        ipv4_address: 172.30.15.66
+    healthcheck:
+      test: ["CMD-SHELL", "tailscale ip --4 >/dev/null 2>&1"]
+      interval: 10s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  # ── front: routing, the two-Traefik allow-list, the page's security headers ──
+  # The template directory is mounted, not the file (gotcha 4).
+  front:
+    image: nginx:stable-alpine
+    network_mode: "service:ts-torvm"
+    environment:
+      - PAGE_ADDR=172.30.15.72
+      - WISP_ADDR=172.30.15.70
+      # The only two peers admitted to the gated locations: the default
+      # bridge's gateway (kaiser's traefik-lan through the published port)
+      # and the VPS (traefik-lab).
+      - FRONT_PEER_LAN=172.30.15.1
+      - FRONT_PEER_TAILNET=${INFRA_VPS_TAILNET_IP}
+      # connect-src of the Content-Security-Policy: this origin's WebSocket.
+      - TORVM_CONNECT=wss://torvm.${LAB_DOMAIN}
+      - NGINX_ENVSUBST_OUTPUT_DIR=/etc/nginx
+    volumes:
+      - ./front:/etc/nginx/templates:ro
+    depends_on:
+      ts-torvm:
+        condition: service_healthy
+    healthcheck:
+      # Liveness only (no upstream): a recreate cuts every open VM's network.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/front-health >/dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  # ── page: the unkernel page, one pinned release ──
+  # PIN — scripts/upgrade.sh rewrites the image tag, the two UNKERNEL_* args
+  # and page/assets.sha256 together. It moves by hand (README, Update policy).
+  # On `inner` only: it has no route anywhere and needs none.
+  page:
+    image: cn-torvm-page:v0.3.0-261211-8c60aa6
+    build:
+      context: ./page
+      args:
+        UNKERNEL_TAG: v0.3.0-261211-8c60aa6
+        UNKERNEL_COMMIT: 8c60aa603a3e57e385b2abc7217702faf9a6cf81
+        TB_SOCKS_ADDR: 192.0.2.1
+    labels:
+      - com.centurylinklabs.watchtower.enable=false
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      inner:
+        ipv4_address: 172.30.15.72
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/manifest.webmanifest').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  # ── wisp: the VM's connections, handed to tor and to nothing else ──
+  # Root only while wisp/egress-init.sh installs the firewall; then uid 10001
+  # with an empty capability set (SETPCAP is there so the bounding set can be
+  # dropped too). dns: an address that answers nothing, so even Docker's
+  # resolver, if something ever asked it, has no upstream.
+  wisp:
+    image: cn-torvm-wisp:local
+    build:
+      context: ./wisp
+    labels:
+      - com.centurylinklabs.watchtower.enable=false
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW, SETUID, SETGID, SETPCAP]
+    security_opt: ["no-new-privileges:true"]
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=1
+    dns: ["192.0.2.53"]
+    environment:
+      # The only Origin whose WebSocket is accepted (wisp/server.mjs).
+      - ALLOWED_ORIGINS=https://torvm.${LAB_DOMAIN}
+      - TOR_ADDR=172.30.15.131
+      - FRONT_ADDR=172.30.15.66
+      # Names never sent to Tor: the homelab's own, and anything local.
+      - DENY_SUFFIXES=${DENY_SUFFIXES}
+      - TB_SOCKS_ADDR=192.0.2.1
+      # For scripts/probe.sh: what must be unreachable from this namespace.
+      - KAISER_IP=${KAISER_IP}
+      - HOST_GATEWAY=172.30.15.1
+      - PAGE_ADDR=172.30.15.72
+    networks:
+      inner:
+        ipv4_address: 172.30.15.70
+      tornet:
+        ipv4_address: 172.30.15.130
+    healthcheck:
+      # Liveness only: a recreate resets every open VM connection.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:6001/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  # ── tor: the only container with a way out ──
+  # Root only while tor/entrypoint.sh installs the firewall; then debian-tor
+  # with an empty capability set. The volume keeps Tor's guard state: losing
+  # it means new entry guards, nothing else (no backup, by design).
+  # Liveness-only healthcheck: "bootstrapped" as a healthcheck would make the
+  # reconciler recreate tor every ten minutes on a slow network (gotcha 14).
+  tor:
+    image: cn-torvm-tor:local
+    build:
+      context: ./tor
+      args:
+        BUILD_TIME: ${TOR_BUILD_TIME:-0}
+    labels:
+      - com.centurylinklabs.watchtower.enable=false
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW, SETUID, SETGID, SETPCAP, CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=1
+    dns: ["192.0.2.53"]
+    environment:
+      - TOR_ADDR=172.30.15.131
+      - WISP_ADDR=172.30.15.130
+      - TOR_SANDBOX=${TOR_SANDBOX:-1}
+    volumes:
+      - tor_state:/var/lib/tor
+    tmpfs:
+      - /run/tor:uid=10002,gid=10002,mode=0700
+    networks:
+      tornet:
+        ipv4_address: 172.30.15.131
+      # `tornet` is internal, so the default route can only come from `torout`;
+      # the entrypoint refuses to start without one on that interface.
+      torout:
+        ipv4_address: 172.30.15.194
+    healthcheck:
+      test: ["CMD-SHELL", "[ -d \"/proc/$$(cat /run/tor/tor.pid 2>/dev/null)\" ] && [ -S /run/tor/control ]"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  # ── consul-register: the tailnet route (traefik-lab) ──
+  # Two Consul services on the same address/port, as in cn-nvr: `torvm`
+  # carries the Authentik forward-auth gate (authentik-lab@file lives in
+  # cn-root-docker); `torvm-health` is an ungated, longer (= higher
+  # priority) rule for the health paths and the PWA manifest (fetched without
+  # credentials), so probes and homepages see the stack instead of a 302.
+  # Exact paths, never a prefix.
+  consul-register:
+    image: curlimages/curl:8.8.0
+    network_mode: "service:ts-torvm"
+    environment:
+      - CONSUL_ADDR=http://${INFRA_VPS_TAILNET_IP}:8500
+      - TAILNET_HOST=torvm.${TAILNET_DOMAIN}
+      - LAB_DOMAIN=${LAB_DOMAIN}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        register() {
+          # register NAME PORT RULE [MIDDLEWARE]
+          NAME=$$1; PORT=$$2; RULE=$$3; MW=$${4:-}
+          MWLINE=""
+          [ -n "$$MW" ] && MWLINE=",
+            \"traefik.http.routers.$$NAME.middlewares=$$MW\""
+          PAYLOAD=$$(cat <<JSON
+        {
+          "Name": "$$NAME",
+          "ID": "$$NAME-torvm",
+          "Address": "$$TAILNET_HOST",
+          "Port": $$PORT,
+          "Tags": [
+            "traefik.enable=true",
+            "traefik.http.routers.$$NAME.rule=$$RULE",
+            "traefik.http.routers.$$NAME.entrypoints=websecure",
+            "traefik.http.routers.$$NAME.tls=true",
+            "traefik.http.routers.$$NAME.tls.certresolver=dns"$$MWLINE
+          ],
+          "Check": {
+            "TCP": "$$TAILNET_HOST:$$PORT",
+            "Interval": "10s",
+            "DeregisterCriticalServiceAfter": "2m"
+          }
+        }
+        JSON
+          )
+          curl -sf -X PUT "$$CONSUL_ADDR/v1/agent/service/register" \
+               -H "Content-Type: application/json" -d "$$PAYLOAD" >/dev/null \
+            && echo "registered $$NAME ($$RULE -> :$$PORT)" \
+            || echo "FAILED to register $$NAME" >&2
+        }
+        H="Host(\`torvm.$$LAB_DOMAIN\`)"
+        while true; do
+          register torvm        8080 "$$H" authentik-lab@file
+          register torvm-health 8080 "$$H && (Path(\`/healthz\`) || Path(\`/healthz/wisp\`) || Path(\`/manifest.webmanifest\`))"
+          sleep 60
+        done
+    depends_on:
+      ts-torvm:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── promtail: this project's container logs to the VPS Loki ──
+  promtail:
+    image: grafana/promtail:3.4.2
+    network_mode: "service:ts-torvm"
+    command: ["-config.file=/etc/promtail/promtail.yml", "-config.expand-env=true"]
+    volumes:
+      - ./promtail:/etc/promtail:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      - INFRA_VPS_TAILNET_IP=${INFRA_VPS_TAILNET_IP}
+    depends_on:
+      ts-torvm:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── node-exporter: host metrics (:9100) + this stack's textfile metrics ──
+  # ./textfile carries torvm_* from scripts/probe.sh and
+  # scripts/update-check.sh (a dedicated dir: the host-wide textfile dir would
+  # re-export kaiser's resilience_* series under this stack's labels).
+  # Scraped by the VPS at torvm.ts.gn.al:9100 (tag:infra → tag:svc:*).
+  node-exporter:
+    image: prom/node-exporter:latest
+    network_mode: "service:ts-torvm"
+    command:
+      - "--path.procfs=/host/proc"
+      - "--path.sysfs=/host/sys"
+      - "--path.rootfs=/rootfs"
+      - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)"
+      - "--collector.textfile.directory=/textfile"
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+      - ./textfile:/textfile:ro
+    depends_on:
+      ts-torvm:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── ts-torvm watchdog: force-recreate dependents on netns drift (copied whole from cn-irc) ──
+  ts-torvm-watchdog:
+    image: docker:cli
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${PWD}:${PWD}
+    working_dir: ${PWD}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        until apk add --no-cache docker-cli-compose >/dev/null 2>&1; do echo "[watchdog] waiting for network to install docker-cli-compose"; sleep 5; done
+        DEPS="front consul-register promtail node-exporter"
+        ACTION_THRESHOLD=3
+        ACTION_COUNT=0
+        echo "[watchdog] ready, polling dependents every 10s ($$DEPS), drift threshold $$ACTION_THRESHOLD polls"
+        while true; do
+          TS_ID=$$(docker inspect cn-torvm-ts-torvm-1 --format "{{.Id}}" 2>/dev/null || true)
+          if [ -n "$$TS_ID" ]; then
+            NEED_RECREATE=""
+            NEED_START=""
+            for dep in $$DEPS; do
+              INFO=$$(docker inspect cn-torvm-$$dep-1 --format "{{.HostConfig.NetworkMode}} {{.State.Status}}" 2>/dev/null || true)
+              [ -n "$$INFO" ] || continue
+              DEP_NM=$$(echo "$$INFO" | awk "{print \$$1}")
+              DEP_STATUS=$$(echo "$$INFO" | awk "{print \$$2}")
+              DEP_TARGET=$${DEP_NM#container:}
+              if [ "$$DEP_TARGET" != "$$TS_ID" ]; then
+                NEED_RECREATE="$$NEED_RECREATE $$dep"
+              elif [ "$$DEP_STATUS" != "running" ]; then
+                NEED_START="$$NEED_START $$dep"
+              fi
+            done
+            if [ -n "$$NEED_RECREATE" ] || [ -n "$$NEED_START" ]; then
+              ACTION_COUNT=$$((ACTION_COUNT + 1))
+              if [ "$$ACTION_COUNT" -ge "$$ACTION_THRESHOLD" ]; then
+                if [ -n "$$NEED_RECREATE" ]; then
+                  echo "[watchdog] persistent drift on:$$NEED_RECREATE -- recreating"
+                  docker compose -p cn-torvm up -d --force-recreate --no-deps $$NEED_RECREATE \
+                    && echo "[watchdog] recreate OK" || echo "[watchdog] recreate FAILED"
+                fi
+                if [ -n "$$NEED_START" ]; then
+                  echo "[watchdog] persistent stopped on:$$NEED_START -- starting"
+                  docker compose -p cn-torvm start $$NEED_START \
+                    && echo "[watchdog] start OK" || echo "[watchdog] start FAILED"
+                fi
+                ACTION_COUNT=0
+              else
+                echo "[watchdog] action pending (drift:$$NEED_RECREATE start:$$NEED_START count=$$ACTION_COUNT/$$ACTION_THRESHOLD)"
+              fi
+            else
+              ACTION_COUNT=0
+            fi
+          fi
+          sleep 10
+        done
+    restart: unless-stopped
+
+networks:
+  # 172.30.15.0/24 — fleet-wide sequence: roms .0, fitness .1, books .2,
+  # librechat .3, exercises .4, nvr .5, printer .6, llmrouter .7, paperless
+  # .8, opencloud .9, gitlab .10, vulcan .11, alerts .12, irc .13, homelanvm
+  # .14. This stack owns the whole /24, as four /26. Gateways are explicit and
+  # every service is pinned in the lower half of its /26: wisp/egress-init.sh,
+  # tor/entrypoint.sh and front name these addresses.
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.15.0/26
+          gateway: 172.30.15.1
+          ip_range: 172.30.15.32/27
+  inner:
+    internal: true
+    driver_opts:
+      # No host address on the bridge: containers here cannot reach services
+      # kaiser listens on (an internal network alone still lets them).
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      config:
+        - subnet: 172.30.15.64/26
+          gateway: 172.30.15.65
+          ip_range: 172.30.15.96/27
+  tornet:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      config:
+        - subnet: 172.30.15.128/26
+          gateway: 172.30.15.129
+          ip_range: 172.30.15.160/27
+  torout:
+    ipam:
+      config:
+        - subnet: 172.30.15.192/26
+          gateway: 172.30.15.193
+          ip_range: 172.30.15.224/27
+
+volumes:
+  ts_state:
+  tor_state:

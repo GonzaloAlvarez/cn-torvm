@@ -1,0 +1,41 @@
+# cn-torvm — this project's container logs to the VPS Loki, through an
+# ALLOW-LIST. What this VM visits must never reach the homelab's logs, so
+# besides the sources being silent about destinations (the proxy library's
+# logging is off, Tor scrubs addresses), only known line shapes are shipped:
+#   wisp   lines that start with [torvm] or [wisp-fw] (counts, no names)
+#   tor    Tor's own notice/warn/err lines and the firewall's [tor-fw] lines
+# and any line of this stack that contains ".onion" is dropped regardless.
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+positions:
+  filename: /tmp/positions.yaml
+clients:
+  - url: http://${INFRA_VPS_TAILNET_IP}:3100/loki/api/v1/push
+scrape_configs:
+  - job_name: cn-torvm-docker
+    docker_sd_configs:
+      - host: unix:///var/run/docker.sock
+        refresh_interval: 15s
+        filters:
+          - name: label
+            values: ["com.docker.compose.project=cn-torvm"]
+    pipeline_stages:
+      - match:
+          selector: '{app="wisp"} !~ "^\\[(torvm|wisp-fw)\\] "'
+          action: drop
+      - match:
+          selector: '{app="tor"} !~ "\\[(notice|warn|err)\\] |^\\[tor-fw\\] "'
+          action: drop
+      - match:
+          selector: '{stack="cn-torvm"} |~ "(?i)\\.onion"'
+          action: drop
+    relabel_configs:
+      - source_labels: ["__meta_docker_container_label_com_docker_compose_service"]
+        target_label: app
+      - source_labels: ["__meta_docker_container_name"]
+        target_label: container
+      - target_label: stack
+        replacement: cn-torvm
+      - target_label: host
+        replacement: torvm
